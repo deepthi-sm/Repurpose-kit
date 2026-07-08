@@ -13,7 +13,7 @@ import type { Goal, PlatformId } from './config/platforms'
 type Phase = 'idle' | 'loading' | 'done'
 
 export default function App() {
-  const { remaining, spendCredit, toast } = useApp()
+  const { remaining, spendCredit, toast, brandVoice } = useApp()
 
   const [content, setContent] = useState('')
   const [platforms, setPlatforms] = useState<PlatformId[]>([
@@ -29,6 +29,8 @@ export default function App() {
   const [regenerating, setRegenerating] = useState<PlatformId | null>(null)
   const [upgradeOpen, setUpgradeOpen] = useState(false)
   const outputRef = useRef<HTMLDivElement>(null)
+  // Bumped on every generation so each run (and each regenerate) is a fresh take.
+  const seedRef = useRef(0)
 
   const togglePlatform = useCallback((id: PlatformId) => {
     setPlatforms((p) =>
@@ -59,7 +61,13 @@ export default function App() {
     // Simulated generation latency so loading states are visible.
     window.setTimeout(() => {
       try {
-        const out = repurpose({ content, platforms: selected, goal })
+        const out = repurpose({
+          content,
+          platforms: selected,
+          goal,
+          brandVoice,
+          seed: (seedRef.current += 1),
+        })
         setResults(out)
         setPhase('done')
         spendCredit()
@@ -71,14 +79,20 @@ export default function App() {
         toast("Couldn't generate that. Check your content and try again.", 'error')
       }
     }, 900)
-  }, [content, platforms, goal, remaining, spendCredit, toast])
+  }, [content, platforms, goal, brandVoice, remaining, spendCredit, toast])
 
   const regenerate = useCallback(
     (id: PlatformId) => {
       setRegenerating(id)
       window.setTimeout(() => {
         try {
-          const [fresh] = repurpose({ content, platforms: [id], goal })
+          const [fresh] = repurpose({
+            content,
+            platforms: [id],
+            goal,
+            brandVoice,
+            seed: (seedRef.current += 1),
+          })
           setResults((prev) => prev.map((r) => (r.platform === id ? fresh : r)))
         } catch {
           toast("Couldn't regenerate that one. Try again.", 'error')
@@ -87,7 +101,7 @@ export default function App() {
         }
       }, 650)
     },
-    [content, goal, toast],
+    [content, goal, brandVoice, toast],
   )
 
   return (

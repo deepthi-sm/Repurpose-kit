@@ -5,6 +5,8 @@ export interface RepurposeRequest {
   platforms: PlatformId[]
   brandVoice?: string
   goal: Goal
+  /** Changes which variant is produced — used by per-platform "regenerate". */
+  seed?: number
 }
 
 export interface PlatformResult {
@@ -24,6 +26,10 @@ export interface PlatformResult {
  * heuristics (sentence splitting, keyword extraction, per-platform shaping).
  * The output shape matches what a generation backend would return, so swapping
  * in a real model later is a drop-in change.
+ *
+ * Two inputs shape the result beyond the raw text:
+ *  - `brandVoice` nudges the tone (openers, emoji) toward how you sound.
+ *  - `seed` rotates phrasing so "regenerate" yields a genuinely different take.
  */
 export function repurpose(req: RepurposeRequest): PlatformResult[] {
   const clean = req.content.replace(/\s+/g, ' ').trim()
@@ -31,9 +37,19 @@ export function repurpose(req: RepurposeRequest): PlatformResult[] {
   const keywords = extractKeywords(clean)
   const subject = shorten(sentences[0] ?? clean, 90)
   const gist = sentences.slice(0, 3).join(' ')
+  const voice = deriveVoice(req.brandVoice)
+  const seed = Math.abs(Math.trunc(req.seed ?? 0))
 
   return req.platforms.map((platform) =>
-    buildFor(platform, { subject, gist, sentences, keywords, goal: req.goal }),
+    buildFor(platform, {
+      subject,
+      gist,
+      sentences,
+      keywords,
+      goal: req.goal,
+      voice,
+      seed,
+    }),
   )
 }
 
@@ -43,6 +59,8 @@ interface Ctx {
   sentences: string[]
   keywords: string[]
   goal: Goal
+  voice: Voice
+  seed: number
 }
 
 function buildFor(platform: PlatformId, c: Ctx): PlatformResult {
@@ -60,7 +78,10 @@ function buildFor(platform: PlatformId, c: Ctx): PlatformResult {
     case 'youtube_short':
       return {
         platform,
-        hook: `${firstClause(c.subject)} — here's the part nobody tells you.`,
+        hook: withEmoji(
+          `${firstClause(c.subject)}${pick(YT_SUFFIX, c.seed)}`,
+          c.voice,
+        ),
         body: clampSentences(c.sentences, 2),
         hashtags: hashtags(tags, 4),
         cta: cta(c.goal, 'youtube_short'),
@@ -93,13 +114,85 @@ function buildFor(platform: PlatformId, c: Ctx): PlatformResult {
     case 'newsletter':
       return {
         platform,
-        hook: `${firstClause(c.subject)} — and why it matters this week.`,
+        hook: `${firstClause(c.subject)}${pick(NL_SUFFIX, c.seed)}`,
         body: clampSentences(c.sentences, 3),
         hashtags: [],
         cta: cta(c.goal, 'newsletter'),
         meta: titleCase(shorten(c.subject, 60)),
       }
   }
+}
+
+/* ---------- brand voice ---------- */
+
+type Tone = 'neutral' | 'playful' | 'formal' | 'warm' | 'bold'
+
+interface Voice {
+  tone: Tone
+  emoji: boolean
+}
+
+/** Map a free-text brand-voice description onto a tone the engine can act on. */
+function deriveVoice(raw?: string): Voice {
+  const v = (raw ?? '').toLowerCase()
+  const emoji = /emoji|playful|fun\b|😀|🔥|✨|🙌/.test(v)
+
+  let tone: Tone = 'neutral'
+  if (/humou?r|funny|witty|playful|cheeky|casual|quirky|dry/.test(v))
+    tone = 'playful'
+  else if (/formal|professional|authoritative|expert|corporate|polished|serious/.test(v))
+    tone = 'formal'
+  else if (/warm|friendly|kind|gentle|personal|human|approachable|encouraging/.test(v))
+    tone = 'warm'
+  else if (/bold|punchy|direct|blunt|no.?hype|no.?nonsense|confident|sharp/.test(v))
+    tone = 'bold'
+
+  return { tone, emoji }
+}
+
+const OPENERS: Record<Tone, string[]> = {
+  neutral: [
+    'Save this if',
+    "Here's what changed when",
+    'Stop scrolling —',
+    'The one thing about',
+  ],
+  playful: ['Okay, real talk:', "Nobody's talking about", 'Hot take —', 'Plot twist:'],
+  formal: [
+    'A principle worth stating:',
+    "Here's what experience taught me about",
+    'Consider this:',
+    'One lesson stands out about',
+  ],
+  warm: [
+    'Something I keep coming back to:',
+    "If no one's told you this about",
+    "Here's what I've learned about",
+    'A gentle reminder about',
+  ],
+  bold: ['Stop scrolling —', 'The truth about', "Here's the thing about", 'Read this twice:'],
+}
+
+const YT_SUFFIX = [
+  " — here's the part nobody tells you.",
+  " — and here's what actually works.",
+  ': the version nobody explains.',
+  ' — save this before you forget.',
+]
+
+const NL_SUFFIX = [
+  ' — and why it matters this week.',
+  " — here's the short version.",
+  ' — and what to do about it.',
+  ' — the part worth your inbox.',
+]
+
+function withEmoji(line: string, voice: Voice): string {
+  return voice.emoji ? `${line} ✨` : line
+}
+
+function pick<T>(arr: T[], seed: number): T {
+  return arr[Math.abs(seed) % arr.length]
 }
 
 /* ---------- text helpers ---------- */
@@ -150,18 +243,16 @@ function camel(w: string): string {
 }
 
 function hookLine(c: Ctx): string {
-  const openers = [
-    'Save this if',
-    "Here's what changed when",
-    'Stop scrolling —',
-    "The one thing about",
-  ]
-  const pick = openers[c.subject.length % openers.length]
-  return `${pick} ${lower(firstClause(c.subject))}.`
+  const openers = OPENERS[c.voice.tone]
+  const opener = openers[(c.seed + c.subject.length) % openers.length]
+  return withEmoji(`${opener} ${lower(firstClause(c.subject))}.`, c.voice)
 }
 
 function keyPoint(c: Ctx): string {
-  return capitalize(shorten(c.sentences[1] ?? c.sentences[0] ?? c.subject, 160))
+  // Vary which supporting sentence we lift, so "regenerate" reads differently.
+  const idx =
+    c.sentences.length > 1 ? 1 + (c.seed % (c.sentences.length - 1)) : 0
+  return capitalize(shorten(c.sentences[idx] ?? c.subject, 160))
 }
 
 function paragraphs(sentences: string[], groups: number): string[] {
